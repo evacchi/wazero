@@ -2756,14 +2756,12 @@ func (m *machine) lowerFcopysign(instr *ssa.Instruction) {
 	nonSignBitReg := m.c.AllocateVReg(x.Type())
 	m.lowerFconst(nonSignBitReg, ^signMask, _64)
 
-	// The mask registers (signBitReg/nonSignBitReg) delay their definition to
-	// constant-materialization time after register allocation (see
-	// lowerConstAfterRegalloc), which happens later than the regalloc
-	// assignment of rm/rn. That allows xmm0 (the call result register) to be
-	// assigned as the machine register backing the mask registers, silently
-	// clobbering the copysign operands via the xmm instructions below and
-	// negating the result. Break that aliasing by first copying rm/rn to
-	// freshly allocated temporaries. See #2555.
+	// xmmRmR modifies the mask registers in place, but regalloc doesn't see
+	// it as a definition (defKindNone). If rm must be reloaded between the
+	// two ANDs, regalloc may spill signBitReg there; the spill is placed
+	// after its constant load, so the reload reads the raw sign mask and
+	// negates the result. Copying rm/rn first moves any reload before the
+	// first in-place write. See #2555.
 	tmpRM := m.copyToTmp(rm.reg())
 	tmpRN := m.copyToTmp(rn.reg())
 	rm, rn = newOperandReg(tmpRM), newOperandReg(tmpRN)
