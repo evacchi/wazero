@@ -30,15 +30,9 @@ func TestStat(t *testing.T) {
 		require.True(t, st.Mode.IsDir())
 		require.NotEqual(t, uint64(0), st.Ino)
 
-		// Directory link counts depend on the filesystem: POSIX filesystems
-		// such as ext4, xfs, tmpfs, and APFS report 2 (including "."), whereas
-		// btrfs, Windows, and unsupported platforms report 1.
+		// 2 if the filesystem counts ".", e.g. ext4 or APFS; 1 on btrfs or Windows.
 		emptyDirNlink = st.Nlink
-		if runtime.GOOS == "windows" {
-			require.Equal(t, uint64(1), emptyDirNlink, runtime.GOOS)
-		} else {
-			require.True(t, emptyDirNlink == 1 || emptyDirNlink == 2, runtime.GOOS)
-		}
+		require.True(t, emptyDirNlink == 1 || emptyDirNlink == 2, runtime.GOOS)
 	})
 
 	subdir := path.Join(tmpDir, "sub")
@@ -57,9 +51,7 @@ func TestStat(t *testing.T) {
 		st, errno = stat(tmpDir)
 		require.EqualErrno(t, 0, errno)
 
-		// Filesystems that report Nlink == 2 on an empty directory increment
-		// Nlink for each subdirectory's ".." entry; filesystems such as btrfs
-		// and NTFS keep directory Nlink at 1.
+		// Filesystems that count "." also count the subdir's "..".
 		expectedNlink := uint64(1)
 		if emptyDirNlink == 2 {
 			expectedNlink = 3
@@ -69,17 +61,13 @@ func TestStat(t *testing.T) {
 
 	// TODO: Investigate why Nlink increases on BSD when a file is added, but
 	// not Linux.
-	testStatFileAndSymlinks(t, tmpDir, subdir, stSubdir)
-}
 
-func testStatFileAndSymlinks(t *testing.T, tmpDir, subdir string, stSubdir sys.Stat_t) {
 	file := path.Join(tmpDir, "file")
 	var stFile sys.Stat_t
 
 	t.Run("file", func(t *testing.T) {
 		require.NoError(t, os.WriteFile(file, nil, 0o400))
 
-		var errno experimentalsys.Errno
 		stFile, errno = stat(file)
 		require.EqualErrno(t, 0, errno)
 

@@ -291,10 +291,7 @@ func (c *FSContext) Renumber(from, to int32) sys.Errno {
 	if !ok || to < 0 {
 		return sys.EBADF
 	}
-	// Renumbering a descriptor onto itself is a successful no-op (POSIX
-	// dup2(fd, fd) semantics). This must precede the preopen check: a
-	// self-renumber moves nothing, so it cannot corrupt libc's preopen
-	// path-resolution table, and it must not close the backing file.
+	// Like dup2(fd, fd), a no-op, even for preopens: nothing moves.
 	if from == to {
 		return 0
 	} else if fromFile.IsPreopen {

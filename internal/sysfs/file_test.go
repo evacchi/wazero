@@ -1247,10 +1247,9 @@ func dirEmbedMapFS(t *testing.T, tmpDir string) (fs.FS, fs.FS, fs.FS) {
 	return dirFS, embedFS, mapFS
 }
 
-// TestClosedOsFileRawFdSinks ensures the raw-fd paths of a closed osFile
-// return EBADF instead of issuing syscalls on the stale host descriptor,
-// which the kernel may have recycled for an unrelated host file.
-func TestClosedOsFileRawFdSinks(t *testing.T) {
+// TestOsFile_closedRawFd ensures the raw-fd paths of a closed osFile return
+// EBADF, rather than use a descriptor the host may have recycled.
+func TestOsFile_closedRawFd(t *testing.T) {
 	if runtime.GOOS == "windows" {
 		t.Skip("raw-fd non-blocking paths are not supported on Windows")
 	}
@@ -1298,5 +1297,5 @@ func TestClosedOsFileRawFdSinks(t *testing.T) {
 
 	errno = f.SetNonblock(false)
 	require.EqualErrno(t, experimentalsys.EBADF, errno)
-	require.True(t, f.IsNonblock(), "failed SetNonblock must not mutate the flag")
+	require.True(t, f.IsNonblock())
 }

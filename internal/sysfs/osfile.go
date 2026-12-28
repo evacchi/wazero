@@ -160,8 +160,6 @@ func (f *osFile) IsNonblock() bool {
 
 // SetNonblock implements the same method as documented on experimentalsys.PollableFile
 func (f *osFile) SetNonblock(enable bool) (errno experimentalsys.Errno) {
-	// setNonblock passes f.fd straight to the host syscall; a closed entry
-	// must not toggle O_NONBLOCK on a recycled host descriptor.
 	if f.closed {
 		return experimentalsys.EBADF
 	}

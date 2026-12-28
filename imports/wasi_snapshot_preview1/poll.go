@@ -61,9 +61,8 @@ func pollOneoffFn(_ context.Context, mod api.Module, params []uint64) sys.Errno 
 
 	mem := mod.Memory()
 
-	// Ensure capacity prior to the read loop to reduce error handling. The
-	// sizes are computed in 64-bit so that a large nsubscriptions can't wrap
-	// around and yield a buffer smaller than the loop below expects.
+	// Ensure capacity prior to the read loop to reduce error handling.
+	// Compute sizes in 64-bit, so they can't wrap.
 	inSize := uint64(nsubscriptions) * 48
 	outSize := uint64(nsubscriptions) * 32
 	if inSize > math.MaxUint32 || outSize > math.MaxUint32 {
