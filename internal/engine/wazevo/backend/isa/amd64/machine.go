@@ -1682,10 +1682,8 @@ func (m *machine) lowerExitIfTrueWithCodeShared(execCtx regalloc.VReg, cond ssa.
 	m.insert(jmpIf)
 }
 
-// tryLowerBandToFlag tries to lower the comparison of a bitwise and with zero to a single TEST.
-//
-// TEST sets the flags as if comparing the result of the and (left) with zero (right), so when zero
-// is the left operand, this is only valid for symmetric conditions.
+// tryLowerBandToFlag lowers icmp(band, 0) to TEST. TEST compares band with 0,
+// so with 0 on the left only symmetric conditions match.
 func (m *machine) tryLowerBandToFlag(x, y backend.SSAValueDefinition, c ssa.IntegerCmpCond) (ok bool) {
 	var target backend.SSAValueDefinition
 	var got bool

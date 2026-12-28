@@ -123,11 +123,9 @@ func (m *machine) LowerConditionalBranch(b *ssa.Instruction) {
 	}
 }
 
-// tryLowerBandToFlag tries to lower the comparison of a bitwise and with zero to a single ANDS.
-//
-// ANDS sets N and Z as if comparing the result of the and (left) with zero (right), so when zero
-// is the left operand, this is only valid for symmetric conditions. Also, unlike SUBS with zero,
-// it clears C, which the unsigned conditions depend on.
+// tryLowerBandToFlag lowers icmp(band, 0) to ANDS. ANDS compares band with 0,
+// so with 0 on the left only symmetric conditions match. It also clears C,
+// which unsigned conditions read.
 func (m *machine) tryLowerBandToFlag(x, y ssa.Value, c ssa.IntegerCmpCond) (ok bool) {
 	if !c.Symmetric() && !c.Signed() {
 		return

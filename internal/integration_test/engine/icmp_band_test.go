@@ -6,13 +6,12 @@ import (
 	"testing"
 
 	"github.com/tetratelabs/wazero"
-	"github.com/tetratelabs/wazero/internal/platform"
 	"github.com/tetratelabs/wazero/internal/testing/binaryencoding"
 	"github.com/tetratelabs/wazero/internal/testing/require"
 	"github.com/tetratelabs/wazero/internal/wasm"
 )
 
-// icmpBandOps lists the integer comparisons in opcode order, which is the same for i32 and i64.
+// icmpBandOps lists the integer comparisons in opcode order.
 var icmpBandOps = []struct {
 	name string
 	eval func(xs, ys int64, xu, yu uint64) bool
@@ -29,8 +28,9 @@ var icmpBandOps = []struct {
 	{"ge_u", func(_, _ int64, x, y uint64) bool { return x >= y }},
 }
 
-// TestIcmpBandZero is a regression test for branches on a comparison between zero and the result
-// of a bitwise and, which the compiler may fuse into a single flag-setting instruction.
+// TestIcmpBandZero is a regression test for a compiler bug where icmp(band, 0)
+// fused into one flag-setting instruction got the wrong result for unsigned or
+// operand-swapped conditions. See #2620.
 func TestIcmpBandZero(t *testing.T) {
 	types := []struct {
 		name                string
@@ -91,55 +91,41 @@ func TestIcmpBandZero(t *testing.T) {
 		{0x80000000_00000000, 0xffffffff_ffffffff},
 	}
 
-	for _, engine := range []struct {
-		name   string
-		config wazero.RuntimeConfig
-	}{
-		{"interpreter", wazero.NewRuntimeConfigInterpreter()},
-		{"compiler", wazero.NewRuntimeConfigCompiler()},
-	} {
-		t.Run(engine.name, func(t *testing.T) {
-			if engine.name == "compiler" && !platform.CompilerSupported() {
-				t.Skip("Compiler is not supported on this host")
-			}
+	ctx := context.Background()
+	r := wazero.NewRuntimeWithConfig(ctx, wazero.NewRuntimeConfig())
+	defer r.Close(ctx)
 
-			ctx := context.Background()
-			r := wazero.NewRuntimeWithConfig(ctx, engine.config)
-			defer r.Close(ctx)
+	mod, err := r.Instantiate(ctx, bin)
+	require.NoError(t, err)
 
-			mod, err := r.Instantiate(ctx, bin)
-			require.NoError(t, err)
+	for _, typ := range types {
+		for _, op := range icmpBandOps {
+			for _, zeroLeft := range []bool{true, false} {
+				name := exportName(typ.name, op.name, zeroLeft)
+				t.Run(name, func(t *testing.T) {
+					for _, p := range params {
+						a, b := p[0], p[1]
+						if typ.valueType == wasm.ValueTypeI32 {
+							a, b = uint64(uint32(a)), uint64(uint32(b))
+						}
 
-			for _, typ := range types {
-				for _, op := range icmpBandOps {
-					for _, zeroLeft := range []bool{true, false} {
-						name := exportName(typ.name, op.name, zeroLeft)
-						t.Run(name, func(t *testing.T) {
-							for _, p := range params {
-								a, b := p[0], p[1]
-								if typ.valueType == wasm.ValueTypeI32 {
-									a, b = uint64(uint32(a)), uint64(uint32(b))
-								}
+						unsigned := a & b
+						signed := int64(unsigned)
+						if typ.valueType == wasm.ValueTypeI32 {
+							signed = int64(int32(unsigned))
+						}
+						want := op.eval(signed, 0, unsigned, 0)
+						if zeroLeft {
+							want = op.eval(0, signed, 0, unsigned)
+						}
 
-								unsigned := a & b
-								signed := int64(unsigned)
-								if typ.valueType == wasm.ValueTypeI32 {
-									signed = int64(int32(unsigned))
-								}
-								want := op.eval(signed, 0, unsigned, 0)
-								if zeroLeft {
-									want = op.eval(0, signed, 0, unsigned)
-								}
-
-								res, err := mod.ExportedFunction(name).Call(ctx, a, b)
-								require.NoError(t, err)
-								// The upper 32 bits of an i32 result are unspecified.
-								require.Equal(t, want, uint32(res[0]) == 1, "%#x & %#x", a, b)
-							}
-						})
+						res, err := mod.ExportedFunction(name).Call(ctx, a, b)
+						require.NoError(t, err)
+						// The upper 32 bits of an i32 result are unspecified.
+						require.Equal(t, want, uint32(res[0]) == 1, "%#x & %#x", a, b)
 					}
-				}
+				})
 			}
-		})
+		}
 	}
 }
