@@ -396,6 +396,23 @@ func TestModule_Validate_Errors(t *testing.T) {
 			features:    api.CoreFeaturesV2 | experimental.CoreFeaturesExceptionHandling,
 			expectedErr: "tag[0] type index out of range",
 		},
+		{
+			// Element segments are validated after function bodies, so ref.func
+			// must bounds-check indexes declared only there.
+			name: "ref.func of an out-of-range index declared in an element segment",
+			input: &Module{
+				TypeSection:     []FunctionType{{}},
+				FunctionSection: []uint32{0},
+				ElementSection: []ElementSegment{{
+					Mode: ElementModeDeclarative,
+					Type: RefTypeFuncref,
+					Init: []ConstantExpression{NewConstantExpressionFromOpcode(OpcodeRefFunc, []byte{5})},
+				}},
+				CodeSection: []Code{{Body: []byte{OpcodeRefFunc, 5, OpcodeDrop, OpcodeEnd}}},
+			},
+			features:    api.CoreFeaturesV2 | experimental.CoreFeaturesTypedFunctionReferences,
+			expectedErr: "invalid function[0]: unknown function index 5 for ref.func",
+		},
 	}
 
 	for _, tt := range tests {

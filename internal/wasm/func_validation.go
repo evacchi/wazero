@@ -1051,6 +1051,10 @@ func (m *Module) validateFunctionWithMaxStackValues(
 				if _, ok := declaredFunctionIndexes[index]; !ok {
 					return fmt.Errorf("undeclared function index %d for ref.func", index)
 				}
+				// Element segments are validated after bodies: bounds-check here.
+				if index >= uint32(len(functions)) {
+					return fmt.Errorf("unknown function index %d for ref.func", index)
+				}
 				pc += num - 1
 				if enabledFeatures.IsEnabled(experimental.CoreFeaturesTypedFunctionReferences) {
 					valueTypeStack.push(ValueTypeConcreteRef(functions[index], false))
