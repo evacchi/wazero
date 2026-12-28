@@ -274,9 +274,7 @@ func (m *ModuleInstance) applyData(data []DataSegment) error {
 	for i := range data {
 		d := &data[i]
 		if d.IsPassive() {
-			// Only passive data segments can be accessed as data instances. Active ones are
-			// dropped right after being applied to memory during instantiation.
-			// See https://webassembly.github.io/spec/core/exec/modules.html#instantiation
+			// Active segments are dropped after instantiation.
 			m.DataInstances[i] = d.Init
 		} else {
 			offsetExprResults := evaluateConstExprInModuleInstance(&d.OffsetExpression, m)
@@ -508,8 +506,7 @@ func (m *ModuleInstance) resolveImports(ctx context.Context, module *Module) (er
 				}
 
 				if expected.IsShared != importedMemory.Shared {
-					err = errorInvalidImport(i, fmt.Errorf("sharedness mismatch: %t != %t",
-						expected.IsShared, importedMemory.Shared))
+					err = errorInvalidImport(i, fmt.Errorf("sharedness mismatch: %t != %t", expected.IsShared, importedMemory.Shared))
 					return
 				}
 
