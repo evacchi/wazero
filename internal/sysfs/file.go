@@ -1,10 +1,10 @@
 package sysfs
 
 import (
+	"errors"
 	"io"
 	"io/fs"
 	"os"
-	"path"
 	"time"
 
 	experimentalsys "github.com/tetratelabs/wazero/experimental/sys"
@@ -499,79 +499,57 @@ type readdirFile interface {
 }
 
 // readdir uses readdirFile.Readdir, special casing windows when path !="".
-func readdir(f readdirFile, path string, n int) (dirents []experimentalsys.Dirent, errno experimentalsys.Errno) {
-	fis, e := f.Readdir(n)
-	if errno = experimentalsys.UnwrapOSError(e); errno != 0 {
-		return
-	}
-
-	dirents = make([]experimentalsys.Dirent, 0, len(fis))
-
-	// linux/darwin won't have to fan out to lstat, but windows will.
-	var ino sys.Inode
-	for fi := range fis {
-		t := fis[fi]
-		// inoFromFileInfo is more efficient than sys.NewStat_t, as it gets the
-		// inode without allocating an instance and filling other fields.
-		if ino, errno = inoFromFileInfo(path, t); errno != 0 {
-			return
-		}
-		dirents = append(dirents, experimentalsys.Dirent{Name: t.Name(), Ino: ino, Type: t.Mode().Type()})
-	}
-	return
-}
-
-// readdirnamesFile is the method of os.File that readdirnames calls.
-type readdirnamesFile interface {
-	Readdirnames(n int) ([]string, error)
-}
-
-// readdirnames lists the names in a directory and runs lstat on each name.
-// It skips a name whose lstat returns EBADF or ENOENT.
 //
-// On darwin, /dev/fd lists the kqueue descriptor of the Go runtime, and lstat
-// of that descriptor returns EBADF. os.File.Readdir returns that error for
-// the whole directory. os.File.ReadDir does the same before Go 1.27.
-// See https://go.dev/issue/80143
-func readdirnames(
-	f readdirnamesFile,
-	dirPath string,
-	n int,
-	lstat func(string) (sys.Stat_t, experimentalsys.Errno),
-) (dirents []experimentalsys.Dirent, errno experimentalsys.Errno) {
+// It skips an entry whose stat returns EBADF: on darwin, /dev/fd lists the
+// kqueue descriptor of the Go runtime, which fails stat, and Readdir fails the
+// whole batch. See https://go.dev/issue/80143
+//
+// Readdir stats entries relative to the open directory, so this stays correct
+// when the directory is renamed.
+func readdir(f readdirFile, path string, n int) (dirents []experimentalsys.Dirent, errno experimentalsys.Errno) {
 	for {
-		names, e := f.Readdirnames(n)
-		if errno = experimentalsys.UnwrapOSError(e); errno != 0 {
+		want := n
+		if n > 0 {
+			want = n - len(dirents)
+		}
+
+		fis, e := f.Readdir(want)
+		errno = experimentalsys.UnwrapOSError(e)
+		skipped := errno == experimentalsys.EBADF && isEntryStatErr(e)
+		if errno != 0 && !skipped {
 			return nil, errno
 		}
 
-		dirents = make([]experimentalsys.Dirent, 0, len(names))
-		dirChecked := false
-		for _, name := range names {
-			var st sys.Stat_t
-			switch st, errno = lstat(path.Join(dirPath, name)); errno {
-			case 0:
-				dirents = append(dirents, experimentalsys.Dirent{Name: name, Ino: st.Ino, Type: st.Mode.Type()})
-			case experimentalsys.EBADF:
-			case experimentalsys.ENOENT:
-				// The entry was removed, or the directory was renamed or
-				// removed. In the second case lstat(dirPath) fails as well.
-				if !dirChecked {
-					if _, errno = lstat(dirPath); errno != 0 {
-						return nil, errno
-					}
-					dirChecked = true
-				}
-			default:
-				return nil, errno
+		// linux/darwin won't have to fan out to lstat, but windows will.
+		var ino sys.Inode
+		for fi := range fis {
+			t := fis[fi]
+			// inoFromFileInfo is more efficient than sys.NewStat_t, as it gets the
+			// inode without allocating an instance and filling other fields.
+			if ino, errno = inoFromFileInfo(path, t); errno != 0 {
+				return
 			}
+			dirents = append(dirents, experimentalsys.Dirent{Name: t.Name(), Ino: ino, Type: t.Mode().Type()})
 		}
 
-		// Read the next batch when this one had only skipped entries.
-		if n <= 0 || len(names) == 0 || len(dirents) > 0 {
+		// A short batch means end of directory: read on after a skip.
+		if !skipped || (n > 0 && len(dirents) == n) {
 			return dirents, 0
 		}
 	}
+}
+
+// isEntryStatErr reports whether e is from the stat of one entry, as opposed
+// to reading the directory itself (e.g. it is closed). The entry is consumed,
+// so reading on makes progress.
+func isEntryStatErr(e error) bool {
+	var pe *fs.PathError
+	if !errors.As(e, &pe) {
+		return false
+	}
+
+	// os.File.Readdir uses fstatat, or lstat where fstatat is unsupported.
+	return pe.Op == "fstatat" || pe.Op == "lstat"
 }
 
 func write(w io.Writer, buf []byte) (n int, errno experimentalsys.Errno) {
