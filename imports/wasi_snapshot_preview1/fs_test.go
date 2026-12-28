@@ -1905,6 +1905,19 @@ func Test_fdRead(t *testing.T) {
 	require.Equal(t, expectedMemory, actual)
 }
 
+// Test_fdRead_iovsCountOverflow ensures iovs_len*8 can't wrap uint32. See
+// Test_fdWrite_iovsCountOverflow.
+func Test_fdRead_iovsCountOverflow(t *testing.T) {
+	mod, r, _ := requireProxyModule(t, wazero.NewModuleConfig().WithStdin(bytes.NewReader([]byte("wazero"))))
+	defer r.Close(testCtx)
+
+	mem := mod.Memory()
+	require.True(t, mem.WriteUint32Le(0, 16)) // iovs[0].offset
+	require.True(t, mem.WriteUint32Le(4, 6))  // iovs[0].length
+
+	requireErrnoResult(t, wasip1.ErrnoFault, mod, wasip1.FdReadName, 0, 0, 0x20000001, 64)
+}
+
 func Test_fdRead_Errors(t *testing.T) {
 	mod, fd, log, r := requireOpenFile(t, t.TempDir(), "test_path", []byte("wazero"), true)
 	defer r.Close(testCtx)
@@ -3022,6 +3035,22 @@ func Test_fdWrite_Errors(t *testing.T) {
 			require.Equal(t, tc.expectedLog, "\n"+log.String())
 		})
 	}
+}
+
+// Test_fdWrite_iovsCountOverflow ensures iovs_len*8 can't wrap uint32: 0x20000001
+// iovecs need 4GiB+8 bytes, but the wrapped size is 8, which fits in memory.
+func Test_fdWrite_iovsCountOverflow(t *testing.T) {
+	var stdout bytes.Buffer
+	mod, r, _ := requireProxyModule(t, wazero.NewModuleConfig().WithStdout(&stdout))
+	defer r.Close(testCtx)
+
+	mem := mod.Memory()
+	require.True(t, mem.WriteUint32Le(0, 16)) // iovs[0].offset
+	require.True(t, mem.WriteUint32Le(4, 6))  // iovs[0].length
+	require.True(t, mem.Write(16, []byte("wazero")))
+
+	requireErrnoResult(t, wasip1.ErrnoFault, mod, wasip1.FdWriteName, 1, 0, 0x20000001, 64)
+	require.Equal(t, "", stdout.String())
 }
 
 func Test_pathCreateDirectory(t *testing.T) {

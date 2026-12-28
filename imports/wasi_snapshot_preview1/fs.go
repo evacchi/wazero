@@ -803,9 +803,25 @@ func fdReadOrPread(mod api.Module, params []uint64, isPread bool) experimentalsy
 	}
 }
 
+// iovecSize is the size of an iovec: offset and length, both uint32.
+const iovecSize = 8
+
+// iovsSize returns the byte size of iovsCount iovecs, or false when it
+// overflows uint32. e.g. 0x20000001 iovecs would wrap to 8 bytes.
+func iovsSize(iovsCount uint32) (uint32, bool) {
+	size := uint64(iovsCount) * iovecSize
+	if size > math.MaxUint32 {
+		return 0, false
+	}
+	return uint32(size), true
+}
+
 func readv(mem api.Memory, iovs uint32, iovsCount uint32, reader func(buf []byte) (nread int, errno experimentalsys.Errno)) (uint32, experimentalsys.Errno) {
 	var nread uint32
-	iovsStop := iovsCount << 3 // iovsCount * 8
+	iovsStop, ok := iovsSize(iovsCount)
+	if !ok {
+		return 0, experimentalsys.EFAULT
+	}
 	iovsBuf, ok := mem.Read(iovs, iovsStop)
 	if !ok {
 		return 0, experimentalsys.EFAULT
@@ -1289,7 +1305,10 @@ func fdWriteOrPwrite(mod api.Module, params []uint64, isPwrite bool) experimenta
 
 func writev(mem api.Memory, iovs uint32, iovsCount uint32, writer func(buf []byte) (n int, errno experimentalsys.Errno)) (uint32, experimentalsys.Errno) {
 	var nwritten uint32
-	iovsStop := iovsCount << 3 // iovsCount * 8
+	iovsStop, ok := iovsSize(iovsCount)
+	if !ok {
+		return 0, experimentalsys.EFAULT
+	}
 	iovsBuf, ok := mem.Read(iovs, iovsStop)
 	if !ok {
 		return 0, experimentalsys.EFAULT
