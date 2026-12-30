@@ -1,0 +1,201 @@
+# Verifies the claims made on the OpenBSD compiler PR (#2501). Meant for forks:
+#
+#   git push <fork> HEAD:openbsd-verify
+#
+# Benchmarks only report, in the job summary. Tests fail, notably on stack leaks.
+name: Verify OpenBSD
+on:
+  push:
+    branches: ['openbsd*']
+  workflow_dispatch:  # Only available once this file is on the default branch.
+
+permissions:
+  contents: read
+
+env:
+  GO_VERSION: "1.26"
+  BASE_SHA: 403749ff39e0dfbbee107d16f784595c16dfcae2  # Commit on main this branch is compared against.
+  VERIFY: internal/integration_test/openbsd_verify
+
+defaults:
+  run:
+    shell: bash
+
+concurrency:
+  group: ${{ github.ref }}-${{ github.workflow }}
+  cancel-in-progress: true
+
+jobs:
+  test:
+    name: Test (linux, ${{ matrix.arch }})
+    runs-on: ${{ matrix.runner }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { arch: amd64, runner: ubuntu-24.04 }
+          - { arch: arm64, runner: ubuntu-24.04-arm }
+    steps:
+      - uses: actions/checkout@v6
+      - uses: actions/setup-go@v6
+        with:
+          go-version: ${{ env.GO_VERSION }}
+
+      - run: go test -short -timeout 20m ./...
+
+  leak_linux:
+    name: Stack leak (linux, mmap stacks)
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v6
+      - uses: actions/setup-go@v6
+        with:
+          go-version: ${{ env.GO_VERSION }}
+
+      # Baseline: the stacks in use on Linux must pass.
+      - run: go test -tags openbsd_verify -v "./$VERIFY"
+
+      - name: Repeat with the OpenBSD allocator
+        run: |
+          dir="$PWD/internal/engine/wazevo"
+          echo "{\"Replace\": {\"$dir/stack.go\": \"$dir/stack_openbsd.go\"}}" > "$RUNNER_TEMP/overlay.json"
+          go test -overlay "$RUNNER_TEMP/overlay.json" -tags openbsd_verify -v "./$VERIFY"
+
+  openbsd:
+    name: ${{ matrix.suite }} (openbsd, ${{ matrix.arch }})
+    runs-on: ubuntu-24.04
+    timeout-minutes: 120  # arm64 is emulated.
+    strategy:
+      fail-fast: false
+      matrix:
+        arch: [amd64, arm64]
+        suite: [Test, Stack leak]
+    steps:
+      - uses: actions/checkout@v6
+      - uses: actions/setup-go@v6
+        with:
+          go-version: ${{ env.GO_VERSION }}
+
+      - name: Build test binaries
+        env:
+          GOOS: openbsd
+          GOARCH: ${{ matrix.arch }}
+          SUITE: ${{ matrix.suite }}
+        run: |
+          mkdir _tests
+          # Always included, to prove that the compiler is in use.
+          go test -tags openbsd_verify -c -o _tests/verify "./$VERIFY"
+          if [ "$SUITE" = "Stack leak" ]; then
+            exit
+          fi
+
+          # Same packages as test_bsd in commit.yaml.
+          go list -f '{{.Dir}}' ./... | grep -Ev 'imports|sysfs' | while IFS= read -r pkg; do
+            go test "$pkg" -c -o "_tests/${pkg#"$PWD"}.test"
+          done
+          go build -o wazerocli ./cmd/wazero
+
+      - name: Run in VM
+        uses: cross-platform-actions/action@v0.32.0
+        env:
+          WAZEROCLI: ./wazerocli
+          VERIFY_RUN: ${{ matrix.suite == 'Test' && 'TestCompilerSupported' || '.' }}
+        with:
+          operating_system: openbsd
+          architecture: ${{ matrix.arch }}
+          version: "7.8"
+          shell: bash
+          sync_files: runner-to-vm
+          environment_variables: WAZEROCLI VERIFY_RUN
+          run: |
+            set -e
+            # Landing pads are only enforced if the CPU has IBT (amd64) or BTI (arm64).
+            sysctl hw.model
+            dmesg | grep -iE 'ibt|bti' || echo "IBT/BTI not reported: landing pads are likely not enforced"
+
+            _tests/verify -test.v -test.run "$VERIFY_RUN"
+            find _tests -name "*.test" | xargs -t -Itestbin nice testbin -test.short -test.v
+
+  bench:
+    name: Benchmark (${{ matrix.arch }})
+    runs-on: ${{ matrix.runner }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { arch: amd64, runner: ubuntu-24.04 }
+          - { arch: arm64, runner: ubuntu-24.04-arm }
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          fetch-depth: 0  # For BASE_SHA.
+      - uses: actions/setup-go@v6
+        with:
+          go-version: ${{ env.GO_VERSION }}
+
+      - name: Check out main
+        run: |
+          git worktree add --detach ../main "$BASE_SHA"
+          cp -r "$VERIFY" "../main/$VERIFY"
+          lscpu
+
+      - name: Repo benchmarks
+        run: |
+          "$VERIFY/run.sh" ../main . out/repo 40 internal/integration_test/bench \
+            '^Benchmark(Invocation|Initialization|HostFunctionCall|Compilation)$/^(compiler|call|with)' 50ms
+          python3 "$VERIFY/analyze.py" out/repo 50 "Repo benchmarks" | tee -a "$GITHUB_STEP_SUMMARY"
+
+      - name: Worst-case loops and function creation
+        run: |
+          "$VERIFY/run.sh" ../main . out/loops 45 "$VERIFY" 'Loop|NewFunction' 20ms
+          python3 "$VERIFY/analyze.py" out/loops 10 "Worst-case loops" | tee -a "$GITHUB_STEP_SUMMARY"
+
+      - name: Cache size and engines alive after GC
+        run: |
+          "$VERIFY/run.sh" ../main . out/memory 1 "$VERIFY" 'CacheSize|LiveEngines' 1x
+          python3 "$VERIFY/analyze.py" out/memory 50 "Memory" | tee -a "$GITHUB_STEP_SUMMARY"
+
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: bench-${{ matrix.arch }}
+          path: out
+
+  bench_stdlibs:
+    name: Benchmark stdlibs (${{ matrix.arch }})
+    runs-on: ${{ matrix.runner }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { arch: amd64, runner: ubuntu-24.04 }
+          - { arch: arm64, runner: ubuntu-24.04-arm }
+    env:
+      STDLIBS: internal/integration_test/stdlibs
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          fetch-depth: 0  # For BASE_SHA.
+      - uses: actions/setup-go@v6
+        with:
+          go-version: ${{ env.GO_VERSION }}
+
+      - name: Check out main
+        run: git worktree add --detach ../main "$BASE_SHA"
+
+      # CPU-bound packages only: others mostly measure sleeps and the file system.
+      - name: Build Wasm binaries
+        run: |
+          make -C "$STDLIBS" build.gowasip1 \
+            gowasip1_tests="bytes encoding/json hash/crc32 math/big regexp sort strconv strings"
+
+      - name: Stdlib benchmarks
+        run: |
+          "$VERIFY/run.sh" ../main . out/stdlibs 10 "$STDLIBS" Wasip1 1x
+          python3 "$VERIFY/analyze.py" out/stdlibs 50 "Stdlibs" | tee -a "$GITHUB_STEP_SUMMARY"
+
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: bench-stdlibs-${{ matrix.arch }}
+          path: out
