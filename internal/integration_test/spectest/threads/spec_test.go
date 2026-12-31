@@ -19,7 +19,7 @@ var testcases embed.FS
 const enabledFeatures = api.CoreFeaturesV2 | experimental.CoreFeaturesThreads
 
 func TestCompiler(t *testing.T) {
-	if !platform.CompilerSupported() {
+	if !platform.CompilerSupports(enabledFeatures) {
 		t.Skip()
 	}
 	spectest.Run(t, testcases, context.Background(), wazero.NewRuntimeConfigCompiler().WithCoreFeatures(enabledFeatures))
